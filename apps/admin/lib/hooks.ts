@@ -304,6 +304,18 @@ export function useRazorpayPayments(params?: RazorpayPaymentListParams) {
   });
 }
 
+/** Admin "Check with Razorpay" — refreshes the payments and orders lists after. */
+export function useReconcileRazorpayPayments() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (days: number) => api.reconcileRazorpayPayments(days),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['razorpay-payments'] });
+      void queryClient.invalidateQueries({ queryKey: ['orders'] });
+    },
+  });
+}
+
 /**
  * When an admin last kicked off a Shipmozo push for an order from this browser
  * (e.g. by adding a missing address). Lets useOrder poll for the result even on an

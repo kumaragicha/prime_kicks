@@ -741,7 +741,11 @@ export default function CartPage() {
         },
         modal: {
           ondismiss: () => {
-            // Nothing was ever created — the bag is exactly as it was.
+            // Nothing was ever created — the bag is exactly as it was. Tell the
+            // API so admin shows this checkout as Cancelled, not "Awaiting
+            // payment". Best-effort: if it fails, the reconcile job marks it
+            // after a while anyway.
+            void api.cancelRazorpayCheckout(session.razorpayOrderId).catch(() => undefined);
             notify('Payment not completed.');
           },
         },

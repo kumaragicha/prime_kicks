@@ -7,8 +7,9 @@ import { useInventory } from '@/lib/hooks';
 import type { InventoryProductRow } from '@/lib/api';
 import { formatCurrency } from '@prime-kicks/utils';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import { useEffect, useMemo, useState } from 'react';
+import { useListUrlState, useUrlSearchInput } from '@/lib/list-url-state';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useEffect, useMemo } from 'react';
 
 type StatusFilter = 'all' | 'ok' | 'low' | 'out' | 'dead';
 type SortKey = 'inhouseValue' | 'retailValue' | 'units' | 'title';
@@ -22,7 +23,7 @@ const STATUS_META: Record<
   out: { label: 'Out', className: 'bg-red-50 text-red-700' },
 };
 
-export default function InventoryPage() {
+function InventoryList() {
   const router = useRouter();
   const { user } = useAuth();
 
@@ -32,9 +33,19 @@ export default function InventoryPage() {
 
   const { data, isLoading, isError, isFetching } = useInventory();
 
-  const [search, setSearch] = useState('');
-  const [status, setStatus] = useState<StatusFilter>('all');
-  const [sort, setSort] = useState<SortKey>('inhouseValue');
+  // Search / stock filter / sort live in the URL, so opening a product and
+  // coming back (or refreshing) keeps them. Defaults stay out of the URL.
+  const list = useListUrlState();
+  const [search, setSearch] = useUrlSearchInput(list, 'q');
+  const status = (list.get('status') || 'all') as StatusFilter;
+  const sort = (list.get('sort') || 'inhouseValue') as SortKey;
+  const setStatus = (value: StatusFilter) =>
+    list.setFilters({ status: value === 'all' ? '' : value });
+  const setSort = (value: SortKey) =>
+    list.setFilters({ sort: value === 'inhouseValue' ? '' : value });
+  // Where a product's "Back" should return to: this exact view of Inventory.
+  const query = useSearchParams().toString();
+  const backHere = encodeURIComponent(query ? `/inventory?${query}` : '/inventory');
 
   const rows = useMemo(() => {
     const all = data?.products ?? [];
@@ -206,7 +217,7 @@ export default function InventoryPage() {
                     <tr key={p.productId} className="align-top hover:bg-neutral-50/60">
                       <td className="py-3 pr-3">
                         <Link
-                          href={`/products/${p.productId}/edit`}
+                          href={`/products/${p.productId}/edit?back=${backHere}`}
                           className="font-medium text-neutral-900 hover:underline"
                         >
                           {p.title}
@@ -264,5 +275,15 @@ export default function InventoryPage() {
         </div>
       )}
     </div>
+  );
+}
+
+// `useSearchParams` (filters live in the URL) needs a boundary to suspend
+// against while the client shell hydrates.
+export default function InventoryPage() {
+  return (
+    <Suspense fallback={<p className="text-neutral-500">Loading…</p>}>
+      <InventoryList />
+    </Suspense>
   );
 }

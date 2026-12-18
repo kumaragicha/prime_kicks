@@ -363,6 +363,15 @@ export const api = {
       body: JSON.stringify(body),
     }),
   /**
+   * The customer closed the Razorpay window without paying — marks the
+   * checkout Cancelled in admin (still completes if a payment arrives later).
+   */
+  cancelRazorpayCheckout: (razorpayOrderId: string) =>
+    authenticatedRequest<{ cancelled: boolean }>('/payments/razorpay/cancel', {
+      method: 'POST',
+      body: JSON.stringify({ razorpay_order_id: razorpayOrderId }),
+    }),
+  /**
    * Validate/preview a coupon against the current cart before paying. Requires a
    * signed-in customer; the API rejects reseller accounts and ineligible codes
    * with a readable message. Returns the discount and discounted total.

@@ -7,20 +7,23 @@ import { ORDER_KIND_FILTERS } from '@/components/order-kind-badge';
 import { type OrderStatusAction } from '@/components/order-status-actions';
 import { OrdersTable } from '@/components/orders-table';
 import { controlClass, Pagination, selectClass } from '@/components/table-controls';
-import { useDebouncedValue, useDeleteOrder, useOrders, useUpdateOrderStatus } from '@/lib/hooks';
+import { useDeleteOrder, useOrders, useUpdateOrderStatus } from '@/lib/hooks';
+import { useListUrlState, useUrlSearchInput } from '@/lib/list-url-state';
 import { ORDER_STATUS, type AdminOrderRow } from '@prime-kicks/types';
-import { useState } from 'react';
+import { Suspense, useState } from 'react';
 import { formatOrderId } from '@prime-kicks/utils';
 
 const PAGE_SIZE = 10;
 
-export default function OrdersPage() {
-  const [page, setPage] = useState(1);
-  const [search, setSearch] = useState('');
-  const [status, setStatus] = useState('');
-  const [kind, setKind] = useState('');
-  const [startDate, setStartDate] = useState('');
-  const [endDate, setEndDate] = useState('');
+function OrdersList() {
+  // Page + filters live in the URL so Back from an order lands on the same page.
+  const list = useListUrlState();
+  const { page, setPage, setFilters } = list;
+  const [search, setSearch] = useUrlSearchInput(list, 'q');
+  const status = list.get('status');
+  const kind = list.get('kind');
+  const startDate = list.get('from');
+  const endDate = list.get('to');
   const [showCreateOrder, setShowCreateOrder] = useState(false);
   const [orderToDelete, setOrderToDelete] = useState<AdminOrderRow | null>(null);
   const [statusChange, setStatusChange] = useState<{
@@ -28,11 +31,10 @@ export default function OrdersPage() {
     action: OrderStatusAction;
   } | null>(null);
 
-  const debouncedSearch = useDebouncedValue(search);
   const { data, isLoading, isError, isFetching } = useOrders({
     page,
     pageSize: PAGE_SIZE,
-    search: debouncedSearch || undefined,
+    search: list.get('q') || undefined,
     status: status || undefined,
     kind: kind || undefined,
     startDate: startDate || undefined,
@@ -41,13 +43,6 @@ export default function OrdersPage() {
 
   const updateStatus = useUpdateOrderStatus();
   const deleteOrder = useDeleteOrder();
-
-  const resetTo =
-    <T,>(setter: (v: T) => void) =>
-    (v: T) => {
-      setter(v);
-      setPage(1);
-    };
 
   return (
     <div>
@@ -67,12 +62,12 @@ export default function OrdersPage() {
           className={`${controlClass} w-full sm:min-w-56 sm:flex-1`}
           placeholder="Search order ID, customer…"
           value={search}
-          onChange={(e) => resetTo(setSearch)(e.target.value)}
+          onChange={(e) => setSearch(e.target.value)}
         />
         <select
           className={`${selectClass} w-full sm:w-auto`}
           value={status}
-          onChange={(e) => resetTo(setStatus)(e.target.value)}
+          onChange={(e) => setFilters({ status: e.target.value })}
         >
           <option value="">All statuses</option>
           <option value={ORDER_STATUS.PENDING}>Pending</option>
@@ -85,7 +80,7 @@ export default function OrdersPage() {
         <select
           className={`${selectClass} w-full sm:w-auto`}
           value={kind}
-          onChange={(e) => resetTo(setKind)(e.target.value)}
+          onChange={(e) => setFilters({ kind: e.target.value })}
           aria-label="Filter by order type"
         >
           <option value="">All order types</option>
@@ -99,11 +94,7 @@ export default function OrdersPage() {
         <DateRangePicker
           start={startDate}
           end={endDate}
-          onChange={({ start, end }) => {
-            setStartDate(start);
-            setEndDate(end);
-            setPage(1);
-          }}
+          onChange={({ start, end }) => setFilters({ from: start, to: end })}
         />
       </div>
 
@@ -196,5 +187,15 @@ export default function OrdersPage() {
         }}
       />
     </div>
+  );
+}
+
+// `useSearchParams` (page + filters live in the URL) needs a boundary to
+// suspend against while the client shell hydrates.
+export default function OrdersPage() {
+  return (
+    <Suspense fallback={<p className="text-neutral-500">Loading…</p>}>
+      <OrdersList />
+    </Suspense>
   );
 }

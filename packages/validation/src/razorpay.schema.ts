@@ -55,6 +55,18 @@ export const verifyRazorpayPaymentSchema = z.object({
   razorpay_signature: z.string().min(1),
 });
 
+/** Body for POST /payments/razorpay/cancel — the customer closed the payment
+ *  window without paying. */
+export const cancelRazorpayCheckoutSchema = z.object({
+  razorpay_order_id: z.string().min(1),
+});
+
+/** Query for POST /payments/razorpay/reconcile — how far back (days) the admin
+ *  "Check with Razorpay" sync looks for paid-but-unrecorded checkouts. */
+export const reconcileRazorpayQuerySchema = z.object({
+  days: z.coerce.number().int().min(1).max(30).default(2),
+});
+
 /** Query for GET /payments/razorpay — the admin-only read-only payments table. */
 export const razorpayPaymentsQuerySchema = z.object({
   page: z.coerce.number().int().positive().default(1),
@@ -64,3 +76,5 @@ export const razorpayPaymentsQuerySchema = z.object({
 export type StartRazorpayCheckoutSchema = z.infer<typeof startRazorpayCheckoutSchema>;
 export type VerifyRazorpayPaymentSchema = z.infer<typeof verifyRazorpayPaymentSchema>;
 export type RazorpayPaymentsQuerySchema = z.infer<typeof razorpayPaymentsQuerySchema>;
+export type CancelRazorpayCheckoutSchema = z.infer<typeof cancelRazorpayCheckoutSchema>;
+export type ReconcileRazorpayQuerySchema = z.infer<typeof reconcileRazorpayQuerySchema>;

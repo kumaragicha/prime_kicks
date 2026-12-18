@@ -175,6 +175,10 @@ export const RAZORPAY_PAYMENT_STATUS = {
   REFUNDED: 'REFUNDED',
   /** Payment never completed — informational only. */
   FAILED: 'FAILED',
+  /** Customer closed the payment window without paying, or never came back
+   *  (auto-marked after a while). Not final: if Razorpay later reports a
+   *  captured payment for it, the order is still created. */
+  CANCELLED: 'CANCELLED',
 } as const;
 
 export type RazorpayPaymentStatus =
@@ -196,4 +200,11 @@ export interface AdminRazorpayPaymentRow {
   amount: number;
   currency: string;
   createdAt: string;
+  /** Who started the checkout — account details, falling back to the delivery
+   *  address entered at checkout when the account has no email. */
+  customerName: string | null;
+  customerEmail: string | null;
+  customerMobile: string | null;
+  /** Mobile entered on the delivery address, only when it differs from the account's. */
+  deliveryMobile: string | null;
 }

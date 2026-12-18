@@ -4,46 +4,37 @@ import { DeleteIcon, IconButton, Toggle } from '@/components/action-controls';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { controlClass, DataTable, Pagination, selectClass } from '@/components/table-controls';
 import { useAuth } from '@/lib/auth';
-import {
-  useDebouncedValue,
-  useDeleteUser,
-  useSetUserActive,
-  useUsers,
-} from '@/lib/hooks';
+import { useDeleteUser, useSetUserActive, useUsers } from '@/lib/hooks';
+import { useListUrlState, useUrlSearchInput } from '@/lib/list-url-state';
 import { useToast } from '@/lib/toast';
 import type { AdminUserRow } from '@prime-kicks/types';
 import { Badge, Button } from '@prime-kicks/ui';
 import { createColumnHelper, getCoreRowModel, useReactTable } from '@tanstack/react-table';
-import { useMemo, useState } from 'react';
+import { Suspense, useMemo, useState } from 'react';
 
 const columnHelper = createColumnHelper<AdminUserRow>();
 const PAGE_SIZE = 10;
 
-export default function UsersPage() {
+function UsersList() {
   const { user: currentUser } = useAuth();
   const toast = useToast();
-  const [page, setPage] = useState(1);
-  const [search, setSearch] = useState('');
-  const [role, setRole] = useState('');
-  const [status, setStatus] = useState('');
+  // Page + filters live in the URL so Back / refresh keeps your place.
+  const list = useListUrlState();
+  const { page, setPage, setFilters } = list;
+  const [search, setSearch] = useUrlSearchInput(list, 'q');
+  const role = list.get('role');
+  const status = list.get('status');
   const [userToDelete, setUserToDelete] = useState<AdminUserRow | null>(null);
 
-  const debouncedSearch = useDebouncedValue(search);
   const { data, isLoading, isError, isFetching } = useUsers({
     page,
     pageSize: PAGE_SIZE,
-    search: debouncedSearch || undefined,
+    search: list.get('q') || undefined,
     role: role || undefined,
     status: status || undefined,
   });
   const setActive = useSetUserActive();
   const deleteUser = useDeleteUser();
-  const resetTo =
-    <T,>(setter: (v: T) => void) =>
-    (v: T) => {
-      setter(v);
-      setPage(1);
-    };
 
   const columns = useMemo(
     () => [
@@ -99,11 +90,7 @@ export default function UsersPage() {
         },
       }),
     ],
-    [
-      setActive,
-      toast,
-      currentUser?.id,
-    ],
+    [setActive, toast, currentUser?.id],
   );
 
   const table = useReactTable({
@@ -126,12 +113,12 @@ export default function UsersPage() {
           className={`${controlClass} w-full sm:min-w-56 sm:flex-1`}
           placeholder="Search name, email, mobile…"
           value={search}
-          onChange={(e) => resetTo(setSearch)(e.target.value)}
+          onChange={(e) => setSearch(e.target.value)}
         />
         <select
           className={`${selectClass} w-full sm:w-auto`}
           value={role}
-          onChange={(e) => resetTo(setRole)(e.target.value)}
+          onChange={(e) => setFilters({ role: e.target.value })}
         >
           <option value="">All roles</option>
           <option value="ADMIN">Admin</option>
@@ -141,7 +128,7 @@ export default function UsersPage() {
         <select
           className={`${selectClass} w-full sm:w-auto`}
           value={status}
-          onChange={(e) => resetTo(setStatus)(e.target.value)}
+          onChange={(e) => setFilters({ status: e.target.value })}
         >
           <option value="">All statuses</option>
           <option value="active">Active</option>
@@ -196,5 +183,15 @@ export default function UsersPage() {
         }}
       />
     </div>
+  );
+}
+
+// `useSearchParams` (page + filters live in the URL) needs a boundary to
+// suspend against while the client shell hydrates.
+export default function UsersPage() {
+  return (
+    <Suspense fallback={<p className="text-neutral-500">Loading…</p>}>
+      <UsersList />
+    </Suspense>
   );
 }

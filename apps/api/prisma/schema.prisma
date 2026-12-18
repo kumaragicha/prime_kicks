@@ -678,6 +678,9 @@ model RazorpayCheckoutSession {
   //   item sold out in the meantime) — auto-refunded, no Order created.
   // FAILED: payment never completed (informational only; nothing to clean up
   //   since no stock/order was ever touched).
+  // CANCELLED: customer closed the payment window, or the reconcile job found
+  //   no payment after a while. Not final — a captured payment reported later
+  //   (webhook / reconcile) still confirms it.
   status            String  @default("PENDING")
   order             Order?  @relation(fields: [orderId], references: [id])
   orderId           String? @unique

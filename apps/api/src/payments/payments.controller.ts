@@ -12,9 +12,13 @@ import {
 } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import {
+  cancelRazorpayCheckoutSchema,
   razorpayPaymentsQuerySchema,
+  reconcileRazorpayQuerySchema,
   startRazorpayCheckoutSchema,
   verifyRazorpayPaymentSchema,
+  type CancelRazorpayCheckoutSchema,
+  type ReconcileRazorpayQuerySchema,
   type RazorpayPaymentsQuerySchema,
   type StartRazorpayCheckoutSchema,
   type VerifyRazorpayPaymentSchema,
@@ -43,6 +47,20 @@ export class PaymentsController {
   }
 
   /**
+   * Admin-only "Check with Razorpay": runs the reconcile job now over the last
+   * `days` days — creates orders for checkouts Razorpay says were paid but
+   * have no order, and marks abandoned ones CANCELLED.
+   */
+  @Roles('ADMIN')
+  @Post('reconcile')
+  @HttpCode(200)
+  reconcile(
+    @Query(new ZodValidationPipe(reconcileRazorpayQuerySchema)) query: ReconcileRazorpayQuerySchema,
+  ) {
+    return this.payments.reconcileOpenSessions('admin', query.days);
+  }
+
+  /**
    * Start a checkout session for a plain web customer's cart. No Order exists
    * yet — only once payment is confirmed (see /verify, /callback, /webhook).
    */
@@ -68,6 +86,19 @@ export class PaymentsController {
     @Body(new ZodValidationPipe(verifyRazorpayPaymentSchema)) body: VerifyRazorpayPaymentSchema,
   ) {
     return this.payments.verifyPayment(body, user.id);
+  }
+
+  /**
+   * The customer closed the payment window without paying — marks their
+   * checkout CANCELLED (still confirmable if a payment arrives later).
+   */
+  @Post('cancel')
+  @HttpCode(200)
+  cancel(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(new ZodValidationPipe(cancelRazorpayCheckoutSchema)) body: CancelRazorpayCheckoutSchema,
+  ) {
+    return this.payments.cancelCheckout(body.razorpay_order_id, user.id);
   }
 
   /**

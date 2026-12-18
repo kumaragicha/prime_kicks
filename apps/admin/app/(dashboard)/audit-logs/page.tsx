@@ -1,20 +1,12 @@
 'use client';
 
 import { controlClass, DataTable, Pagination, selectClass } from '@/components/table-controls';
-import { useAuditLogs, useDebouncedValue } from '@/lib/hooks';
-import {
-  AUDIT_EVENTS,
-  AUDIT_MODULES,
-  type AuditEvent,
-  type AuditLogRow,
-} from '@/lib/api';
+import { useAuditLogs } from '@/lib/hooks';
+import { useListUrlState, useUrlSearchInput } from '@/lib/list-url-state';
+import { AUDIT_EVENTS, AUDIT_MODULES, type AuditEvent, type AuditLogRow } from '@/lib/api';
 import { Badge } from '@prime-kicks/ui';
-import {
-  createColumnHelper,
-  getCoreRowModel,
-  useReactTable,
-} from '@tanstack/react-table';
-import { useMemo, useState } from 'react';
+import { createColumnHelper, getCoreRowModel, useReactTable } from '@tanstack/react-table';
+import { Suspense, useMemo, useState } from 'react';
 
 const columnHelper = createColumnHelper<AuditLogRow>();
 const PAGE_SIZE = 25;
@@ -35,32 +27,24 @@ function formatDateTime(value: string) {
   });
 }
 
-export default function AuditLogsPage() {
-  const [page, setPage] = useState(1);
-  const [moduleFilter, setModuleFilter] = useState('');
-  const [event, setEvent] = useState('');
-  const [auditedBy, setAuditedBy] = useState('');
-  const [reference, setReference] = useState('');
+function AuditLogsList() {
+  // Page + filters live in the URL so Back / refresh keeps your place.
+  const list = useListUrlState();
+  const { page, setPage, setFilters } = list;
+  const moduleFilter = list.get('module');
+  const event = list.get('event');
+  const [auditedBy, setAuditedBy] = useUrlSearchInput(list, 'by');
+  const [reference, setReference] = useUrlSearchInput(list, 'ref');
   const [selected, setSelected] = useState<AuditLogRow | null>(null);
-
-  const debouncedAuditedBy = useDebouncedValue(auditedBy);
-  const debouncedReference = useDebouncedValue(reference);
 
   const { data, isLoading, isError, isFetching } = useAuditLogs({
     page,
     limit: PAGE_SIZE,
     module: moduleFilter || undefined,
     event: event || undefined,
-    auditedBy: debouncedAuditedBy || undefined,
-    referenceNumber: debouncedReference || undefined,
+    auditedBy: list.get('by') || undefined,
+    referenceNumber: list.get('ref') || undefined,
   });
-
-  const resetTo =
-    <T,>(setter: (v: T) => void) =>
-    (v: T) => {
-      setter(v);
-      setPage(1);
-    };
 
   const columns = useMemo(
     () => [
@@ -128,7 +112,7 @@ export default function AuditLogsPage() {
         <select
           className={`${selectClass} w-full sm:w-auto`}
           value={moduleFilter}
-          onChange={(e) => resetTo(setModuleFilter)(e.target.value)}
+          onChange={(e) => setFilters({ module: e.target.value })}
         >
           <option value="">All modules</option>
           {AUDIT_MODULES.map((m) => (
@@ -140,7 +124,7 @@ export default function AuditLogsPage() {
         <select
           className={`${selectClass} w-full sm:w-auto`}
           value={event}
-          onChange={(e) => resetTo(setEvent)(e.target.value)}
+          onChange={(e) => setFilters({ event: e.target.value })}
         >
           <option value="">All events</option>
           {AUDIT_EVENTS.map((ev) => (
@@ -153,19 +137,21 @@ export default function AuditLogsPage() {
           className={`${controlClass} w-full sm:min-w-48 sm:flex-1`}
           placeholder="Audited by (email)…"
           value={auditedBy}
-          onChange={(e) => resetTo(setAuditedBy)(e.target.value)}
+          onChange={(e) => setAuditedBy(e.target.value)}
         />
         <input
           className={`${controlClass} w-full sm:min-w-48 sm:flex-1`}
           placeholder="Reference (order no, SKU…)"
           value={reference}
-          onChange={(e) => resetTo(setReference)(e.target.value)}
+          onChange={(e) => setReference(e.target.value)}
         />
       </div>
 
       {isLoading && <p className="text-neutral-500">Loading…</p>}
       {isError && (
-        <p className="text-red-600">Failed to load. This section is restricted to ADMIN accounts.</p>
+        <p className="text-red-600">
+          Failed to load. This section is restricted to ADMIN accounts.
+        </p>
       )}
 
       {data && (
@@ -245,5 +231,15 @@ function Detail({ label, value }: { label: string; value: string }) {
       <dt className="text-xs uppercase tracking-wide text-neutral-500">{label}</dt>
       <dd className="mt-0.5 break-words text-neutral-900">{value}</dd>
     </div>
+  );
+}
+
+// `useSearchParams` (page + filters live in the URL) needs a boundary to
+// suspend against while the client shell hydrates.
+export default function AuditLogsPage() {
+  return (
+    <Suspense fallback={<p className="text-neutral-500">Loading…</p>}>
+      <AuditLogsList />
+    </Suspense>
   );
 }

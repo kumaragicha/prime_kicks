@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { Cron, CronExpression } from '@nestjs/schedule';
 import { RAZORPAY_PAYMENT_STATUS, type AdminRazorpayPaymentRow } from '@prime-kicks/types';
 import type {
   OrderAddressSchema,
@@ -34,6 +35,20 @@ interface RazorpayWebhookPayload {
       };
     };
   };
+}
+
+/** What one reconcile run did — returned to the admin "Check with Razorpay" button. */
+export interface ReconcileSummary {
+  /** Open sessions looked up on Razorpay. */
+  checked: number;
+  /** Paid on Razorpay but had no order — order now created. */
+  confirmed: number;
+  /** Paid, but the cart could no longer be fulfilled — auto-refunded. */
+  refunded: number;
+  /** No payment after the abandon window — marked CANCELLED. */
+  cancelled: number;
+  /** Razorpay lookup or order creation failed — see API logs. */
+  failed: number;
 }
 
 /** Outcome of confirming a checkout session's payment — the caller (verify /
@@ -73,9 +88,11 @@ export class PaymentsService {
 
     // Idempotency fast path: a retried "Place order" click (same key) reuses
     // the existing session's Razorpay order instead of opening a duplicate.
-    // Only a PENDING session for the SAME user qualifies — anything else
-    // (already confirmed/refunded, or a different user's key) falls through
-    // to opening a fresh session instead of reusing stale/foreign state.
+    // Only an open (PENDING, or CANCELLED because the customer closed the
+    // payment window and is now retrying) session for the SAME user
+    // qualifies. Anything else (already confirmed/refunded, or a different
+    // user's key) opens a fresh session WITHOUT the key, instead of reusing
+    // stale/foreign state.
     if (idemKey) {
       const existing = await this.prisma.razorpayCheckoutSession.findUnique({
         where: { idempotencyKey: idemKey },
@@ -87,19 +104,28 @@ export class PaymentsService {
         !!existing &&
         existing.paymentMethod === (input.paymentMethod ?? 'ONLINE') &&
         (existing.couponCode ?? '') === (input.couponCode?.trim().toUpperCase() ?? '');
-      if (
-        existing &&
+      const reusable =
+        !!existing &&
         existing.userId === userId &&
-        existing.status === RAZORPAY_PAYMENT_STATUS.PENDING &&
-        !sameTerms
-      ) {
+        (existing.status === RAZORPAY_PAYMENT_STATUS.PENDING ||
+          existing.status === RAZORPAY_PAYMENT_STATUS.CANCELLED);
+      if (existing && !reusable) {
+        this.logger.debug(
+          `Idempotency key ${idemKey} belongs to a closed session — opening a fresh one`,
+        );
+        idemKey = undefined;
+      } else if (reusable && !sameTerms) {
         this.logger.debug(`Checkout terms changed for key ${idemKey} — opening a fresh session`);
         idemKey = undefined;
-      } else if (
-        existing &&
-        existing.userId === userId &&
-        existing.status === RAZORPAY_PAYMENT_STATUS.PENDING
-      ) {
+      } else if (existing && reusable) {
+        // Retrying after closing the window: the same Razorpay order is open
+        // again, so the session is back to awaiting payment.
+        if (existing.status === RAZORPAY_PAYMENT_STATUS.CANCELLED) {
+          await this.prisma.razorpayCheckoutSession.updateMany({
+            where: { id: existing.id, status: RAZORPAY_PAYMENT_STATUS.CANCELLED },
+            data: { status: RAZORPAY_PAYMENT_STATUS.PENDING },
+          });
+        }
         this.logger.debug(
           `Checkout idempotency hit for key ${idemKey} — reusing session ${existing.id}`,
         );
@@ -205,6 +231,25 @@ export class PaymentsService {
   }
 
   /**
+   * The customer closed the payment window without paying. Marks their own
+   * still-open session CANCELLED so the admin table stops showing it as
+   * "Awaiting payment". Not final: a UPI payment the customer approves after
+   * closing the window still arrives via the webhook / reconcile job, and
+   * confirmPayment accepts a CANCELLED session. Silently a no-op for a
+   * session that is not this user's or no longer PENDING.
+   */
+  async cancelCheckout(razorpayOrderId: string, userId: string): Promise<{ cancelled: boolean }> {
+    const result = await this.prisma.razorpayCheckoutSession.updateMany({
+      where: { razorpayOrderId, userId, status: RAZORPAY_PAYMENT_STATUS.PENDING },
+      data: { status: RAZORPAY_PAYMENT_STATUS.CANCELLED },
+    });
+    if (result.count > 0) {
+      this.logger.log(`Checkout ${razorpayOrderId} cancelled — customer closed the payment window`);
+    }
+    return { cancelled: result.count > 0 };
+  }
+
+  /**
    * Razorpay's redirect-based callback (`callback_url` in Checkout options).
    * Some payment methods (e.g. a bank's own 3-D Secure/OTP page) force a full
    * top-level navigation away from our page — the in-page handler never gets
@@ -213,7 +258,12 @@ export class PaymentsService {
    * to a redirect target.
    */
   async handleRedirectCallback(body: Record<string, unknown>): Promise<string> {
-    const webAppUrl = this.config.get<string>('WEB_APP_URL') ?? 'http://localhost:3000';
+    // Trailing slash stripped so a configured "https://site/" doesn't redirect
+    // to "https://site//orders".
+    const webAppUrl = (this.config.get<string>('WEB_APP_URL') ?? 'http://localhost:3000').replace(
+      /\/+$/,
+      '',
+    );
     const paymentId =
       typeof body.razorpay_payment_id === 'string' ? body.razorpay_payment_id : undefined;
     const razorpayOrderId =
@@ -257,6 +307,13 @@ export class PaymentsService {
    * before the in-page handler or the redirect callback fire. Never throws
    * past the signature check — Razorpay retries a non-200 for hours, and a
    * bad event must not turn into a retry storm.
+   *
+   * The payload is NOT trusted on its own: the payment is re-fetched from
+   * Razorpay's API (authenticated with the private key secret) and must be
+   * captured, for this exact Razorpay order and amount. So even a leaked or
+   * weak webhook secret can't be used to fake a "paid" order. Anything the
+   * webhook misses (or can't verify right now) is picked up by
+   * reconcileOpenSessions.
    */
   async handleWebhookEvent(payload: RazorpayWebhookPayload): Promise<void> {
     if (payload.event !== 'payment.captured') return; // payment.failed etc. — nothing to do
@@ -271,7 +328,148 @@ export class PaymentsService {
       return;
     }
 
+    if (!(await this.isCapturedForSession(payment.id, session))) return;
+
     await this.confirmPayment(session.id, payment.id);
+  }
+
+  /**
+   * Asks Razorpay directly whether `paymentId` is a captured payment of the
+   * full amount against this session's Razorpay order. False (with a warning)
+   * on any mismatch or API error — never throws.
+   */
+  private async isCapturedForSession(
+    paymentId: string,
+    session: { id: string; razorpayOrderId: string; amount: number },
+  ): Promise<boolean> {
+    try {
+      const fetched = await this.razorpay.instance.payments.fetch(paymentId);
+      const ok =
+        fetched.status === 'captured' &&
+        fetched.order_id === session.razorpayOrderId &&
+        Number(fetched.amount) === session.amount;
+      if (!ok) {
+        this.logger.warn(
+          `Webhook payment ${paymentId} did not verify for session ${session.id} ` +
+            `(status=${fetched.status}, order=${fetched.order_id}, amount=${fetched.amount}) — ignored`,
+        );
+      }
+      return ok;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : JSON.stringify(error);
+      this.logger.warn(
+        `Could not verify webhook payment ${paymentId} with Razorpay: ${reason} — ` +
+          `the reconcile job will retry it`,
+      );
+      return false;
+    }
+  }
+
+  /** Stops the reconcile cron from overlapping itself (or an admin-triggered run). */
+  private reconciling = false;
+
+  /** How long an unpaid session stays "Awaiting payment" before it is
+   *  auto-marked CANCELLED (customer left without closing the window). */
+  private static readonly ABANDON_AFTER_MS = 30 * 60 * 1000;
+  /** Give the in-page handler / callback a head start before polling Razorpay. */
+  private static readonly RECONCILE_MIN_AGE_MS = 2 * 60 * 1000;
+
+  /**
+   * Safety net for the safety net: every 10 minutes, ask Razorpay about every
+   * still-open (PENDING / CANCELLED) checkout from the last `days` days.
+   * - A captured payment with no order → confirm it (creates the order, or
+   *   auto-refunds if the cart can no longer be fulfilled) — exactly the path
+   *   verify / callback / webhook use.
+   * - No payment at all after ABANDON_AFTER_MS → mark CANCELLED.
+   * Catches payments the browser never reported (customer closed the tab
+   * after paying in the UPI app) even if the webhook is down or misconfigured.
+   */
+  @Cron(CronExpression.EVERY_10_MINUTES)
+  async reconcileOpenSessions(trigger = 'cron', days = 2): Promise<ReconcileSummary> {
+    const summary: ReconcileSummary = {
+      checked: 0,
+      confirmed: 0,
+      refunded: 0,
+      cancelled: 0,
+      failed: 0,
+    };
+    if (this.reconciling) {
+      this.logger.warn(`Razorpay reconcile (${trigger}) skipped — a previous run is still active.`);
+      return summary;
+    }
+    this.reconciling = true;
+    try {
+      const now = Date.now();
+      const sessions = await this.prisma.razorpayCheckoutSession.findMany({
+        where: {
+          status: {
+            in: [RAZORPAY_PAYMENT_STATUS.PENDING, RAZORPAY_PAYMENT_STATUS.CANCELLED],
+          },
+          createdAt: {
+            gte: new Date(now - days * 24 * 60 * 60 * 1000),
+            lte: new Date(now - PaymentsService.RECONCILE_MIN_AGE_MS),
+          },
+        },
+        select: { id: true, razorpayOrderId: true, amount: true, status: true, createdAt: true },
+        orderBy: { createdAt: 'asc' },
+        take: 500,
+      });
+
+      for (const session of sessions) {
+        summary.checked += 1;
+        try {
+          const { items } = await this.razorpay.instance.orders.fetchPayments(
+            session.razorpayOrderId,
+          );
+          const captured = items.find(
+            (p) => p.status === 'captured' && Number(p.amount) === session.amount,
+          );
+          if (captured) {
+            this.logger.warn(
+              `Reconcile: Razorpay order ${session.razorpayOrderId} was paid (${captured.id}) ` +
+                `but no order was recorded — confirming now`,
+            );
+            const result = await this.confirmPayment(session.id, captured.id);
+            if (result.outcome === 'confirmed' || result.outcome === 'already_confirmed') {
+              summary.confirmed += 1;
+            } else if (result.outcome === 'refunded') {
+              summary.refunded += 1;
+            } else {
+              summary.failed += 1;
+            }
+            continue;
+          }
+
+          // A payment still in flight (created / authorized) may yet complete —
+          // leave it alone. Otherwise an old-enough PENDING session is abandoned.
+          const inFlight = items.some((p) => p.status === 'created' || p.status === 'authorized');
+          if (
+            !inFlight &&
+            session.status === RAZORPAY_PAYMENT_STATUS.PENDING &&
+            now - session.createdAt.getTime() > PaymentsService.ABANDON_AFTER_MS
+          ) {
+            const marked = await this.prisma.razorpayCheckoutSession.updateMany({
+              where: { id: session.id, status: RAZORPAY_PAYMENT_STATUS.PENDING },
+              data: { status: RAZORPAY_PAYMENT_STATUS.CANCELLED },
+            });
+            summary.cancelled += marked.count;
+          }
+        } catch (error) {
+          summary.failed += 1;
+          const reason = error instanceof Error ? error.message : JSON.stringify(error);
+          this.logger.error(
+            `Reconcile failed for Razorpay order ${session.razorpayOrderId}: ${reason}`,
+          );
+        }
+      }
+
+      if (summary.confirmed || summary.refunded || summary.cancelled || summary.failed) {
+        this.logger.log(`Razorpay reconcile (${trigger}): ${JSON.stringify(summary)}`);
+      }
+      return summary;
+    } finally {
+      this.reconciling = false;
+    }
   }
 
   /**
@@ -288,8 +486,13 @@ export class PaymentsService {
     // webhook, however many fire concurrently) transitions PENDING →
     // CONSUMING; the rest see count=0 and fall through to the "already
     // being/been handled" branch below instead of racing to create an order.
+    // CANCELLED is claimable too: the customer may close the window and still
+    // approve the UPI request in their app, or never return to the tab.
     const claimed = await this.prisma.razorpayCheckoutSession.updateMany({
-      where: { id: sessionId, status: RAZORPAY_PAYMENT_STATUS.PENDING },
+      where: {
+        id: sessionId,
+        status: { in: [RAZORPAY_PAYMENT_STATUS.PENDING, RAZORPAY_PAYMENT_STATUS.CANCELLED] },
+      },
       data: { status: RAZORPAY_PAYMENT_STATUS.CONSUMING, razorpayPaymentId: paymentId },
     });
 
@@ -434,7 +637,9 @@ export class PaymentsService {
           amount: true,
           currency: true,
           createdAt: true,
+          addressJson: true,
           order: { select: { orderNumber: true } },
+          user: { select: { name: true, email: true, mobileNo: true } },
         },
         skip: (page - 1) * pageSize,
         take: pageSize,
@@ -444,17 +649,35 @@ export class PaymentsService {
     ]);
 
     return {
-      data: sessions.map((s) => ({
-        id: s.id,
-        orderNumber: s.order?.orderNumber ?? null,
-        razorpayOrderId: s.razorpayOrderId,
-        razorpayPaymentId: s.razorpayPaymentId,
-        status: s.status as AdminRazorpayPaymentRow['status'],
-        refundReason: s.refundReason,
-        amount: s.amount,
-        currency: s.currency,
-        createdAt: s.createdAt.toISOString(),
-      })),
+      data: sessions.map((s) => {
+        const address = (s.addressJson ?? {}) as {
+          name?: string;
+          email?: string;
+          mobileNo?: string;
+        };
+        const customerMobile = s.user?.mobileNo || address.mobileNo || null;
+        // Same number written differently (+91 prefix, spaces) is not "different".
+        const last10 = (n: string) => n.replace(/\D/g, '').slice(-10);
+        const deliveryMobile =
+          address.mobileNo && customerMobile && last10(address.mobileNo) !== last10(customerMobile)
+            ? address.mobileNo
+            : null;
+        return {
+          id: s.id,
+          orderNumber: s.order?.orderNumber ?? null,
+          razorpayOrderId: s.razorpayOrderId,
+          razorpayPaymentId: s.razorpayPaymentId,
+          status: s.status as AdminRazorpayPaymentRow['status'],
+          refundReason: s.refundReason,
+          amount: s.amount,
+          currency: s.currency,
+          createdAt: s.createdAt.toISOString(),
+          customerName: s.user?.name || address.name || null,
+          customerEmail: s.user?.email || address.email || null,
+          customerMobile,
+          deliveryMobile,
+        };
+      }),
       meta: { page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) },
     };
   }

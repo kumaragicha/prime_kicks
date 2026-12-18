@@ -260,6 +260,15 @@ export type RazorpayPaymentListParams = {
   pageSize?: number;
 };
 
+/** Result of POST /payments/razorpay/reconcile (mirrors the API's ReconcileSummary). */
+export type RazorpayReconcileSummary = {
+  checked: number;
+  confirmed: number;
+  refunded: number;
+  cancelled: number;
+  failed: number;
+};
+
 export type OrderListParams = {
   page?: number;
   pageSize?: number;
@@ -601,6 +610,12 @@ export const api = {
   /** Read-only — every order that went through Razorpay checkout (web only). */
   listRazorpayPayments: (params?: RazorpayPaymentListParams) =>
     request<Paginated<AdminRazorpayPaymentRow>>(`/payments/razorpay${toQuery(params)}`),
+  /** Ask Razorpay about open checkouts from the last `days` days: creates orders
+   *  for ones that were paid but never recorded, marks abandoned ones Cancelled. */
+  reconcileRazorpayPayments: (days: number) =>
+    request<RazorpayReconcileSummary>(`/payments/razorpay/reconcile?days=${days}`, {
+      method: 'POST',
+    }),
   getOrder: (id: string) => request<Order>(`/orders/${id}`),
   updateOrderStatus: (id: string, status: string) =>
     request<Order>(`/orders/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),

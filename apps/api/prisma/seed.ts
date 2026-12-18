@@ -120,6 +120,25 @@ async function main() {
   });
   console.log(`  ✓ user ${admin.email} (password: password123)`);
 
+  // Second admin account for manual QA of the admin panel.
+  const testAdmin = await prisma.user.upsert({
+    where: { email: 'test.admin@primekicks.dev' },
+    update: { passwordHash, role: 'ADMIN', isActive: true, deletedAt: null },
+    create: {
+      firstName: 'Test',
+      lastName: 'Admin',
+      name: 'Test Admin',
+      email: 'test.admin@primekicks.dev',
+      mobileNo: '+919000000009',
+      city: 'Mumbai',
+      state: 'Maharashtra',
+      role: 'ADMIN',
+      isEmailVerified: true,
+      passwordHash,
+    },
+  });
+  console.log(`  ✓ user ${testAdmin.email} (password: password123)`);
+
   const reseller = await prisma.user.upsert({
     where: { email: 'reseller@primekicks.dev' },
     update: { passwordHash },

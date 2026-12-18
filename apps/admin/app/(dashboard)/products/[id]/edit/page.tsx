@@ -20,7 +20,14 @@ function EditProduct({ params }: { params: Promise<{ id: string }> }) {
   // the admin was actually on. Re-encoded through `URLSearchParams`, so a value
   // that isn't a query string can never redirect off `/products`.
   const from = search.get('from');
-  const listHref = from ? `/products?${new URLSearchParams(from).toString()}` : '/products';
+  // Other tables that open this page (e.g. Inventory) pass their own path +
+  // query as `back` instead. Only a same-site path is accepted ("/x", never
+  // "//host" or "https://…"), so it can't redirect off the admin.
+  const back = search.get('back');
+  const safeBack = back && back.startsWith('/') && !back.startsWith('//') ? back : null;
+  const listHref =
+    safeBack ?? (from ? `/products?${new URLSearchParams(from).toString()}` : '/products');
+  const backLabel = safeBack?.startsWith('/inventory') ? 'Back to inventory' : 'Back to products';
   const { data: product, isLoading, isError } = useProduct(id);
   const updateProduct = useUpdateProduct(id);
 
@@ -50,7 +57,7 @@ function EditProduct({ params }: { params: Promise<{ id: string }> }) {
         >
           <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5 3 12m0 0 7.5-7.5M3 12h18" />
         </svg>
-        Back to products
+        {backLabel}
       </Link>
       <h1 className="mb-6 text-2xl font-bold">Edit product</h1>
       <ProductForm

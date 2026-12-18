@@ -106,6 +106,11 @@ export default function TestOrderPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<'parse' | 'order' | null>(null);
   const clearTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Auto-parse bookkeeping: the text last sent to the parser (so the same
+  // block isn't parsed twice), and a counter so a slow earlier parse can't
+  // overwrite the fields from a newer one.
+  const lastParsedBlock = useRef('');
+  const parseSeq = useRef(0);
 
   // Clean up any pending auto-clear timer on unmount.
   useEffect(() => {
@@ -138,11 +143,26 @@ export default function TestOrderPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [weightKg]);
 
+  // No Parse button: once the pasted/typed address stops changing for 1s, parse
+  // it automatically. Editing the review fields afterwards doesn't re-trigger
+  // this — only a change to the address block itself does.
+  useEffect(() => {
+    const text = addressBlock.trim();
+    if (!text || text === lastParsedBlock.current) return;
+    const timer = setTimeout(() => {
+      lastParsedBlock.current = text;
+      void parse(addressBlock);
+    }, 1000);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [addressBlock]);
+
   function setField(key: keyof AddressFields, value: string) {
     setAddress((a) => ({ ...a, [key]: value }));
   }
 
-  async function parse() {
+  async function parse(block: string) {
+    const seq = ++parseSeq.current;
     setBusy('parse');
     setError(null);
     if (clearTimer.current) clearTimeout(clearTimer.current);
@@ -151,17 +171,18 @@ export default function TestOrderPage() {
       const res = await fetch(`${API_URL}/dev/test-order`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ addressBlock, weightKg, dryRun: true }),
+        body: JSON.stringify({ addressBlock: block, weightKg, dryRun: true }),
       });
       const json = await res.json();
+      if (seq !== parseSeq.current) return; // a newer paste is being parsed
       if (!res.ok) throw new Error(fmtErr(json));
       setAddress({ ...EMPTY_ADDRESS, ...json.parsed });
       setBox(json.box ?? null);
       setParsed(true);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (seq === parseSeq.current) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(null);
+      if (seq === parseSeq.current) setBusy(null);
     }
   }
 
@@ -223,8 +244,8 @@ export default function TestOrderPage() {
       <div style={styles.card}>
         <h1 style={styles.h1}>Shipmozo test order</h1>
         <p style={styles.sub}>
-          Dev-only. Pick a weight, paste an address, Parse to fill the fields, review / edit them,
-          then Place order.
+          Dev-only. Pick a weight, paste an address (the fields fill in automatically a second
+          later), review / edit them, then Place order.
         </p>
 
         <label style={styles.label}>Weight</label>
@@ -251,6 +272,8 @@ export default function TestOrderPage() {
           <div style={styles.col}>
             <label style={styles.label}>
               Paste address
+              {busy === 'parse' && <span style={styles.parseNote}>Parsing…</span>}
+              {busy !== 'parse' && parsed && <span style={styles.parseNote}>✓ Filled</span>}
               <button type="button" style={styles.linkBtn} onClick={() => setAddressBlock(SAMPLE)}>
                 fill sample
               </button>
@@ -262,14 +285,6 @@ export default function TestOrderPage() {
               rows={14}
               style={styles.textarea}
             />
-            <button
-              type="button"
-              onClick={parse}
-              disabled={!addressBlock.trim() || busy !== null}
-              style={{ ...styles.btn, ...styles.btnSecondary, marginTop: 10, width: '100%' }}
-            >
-              {busy === 'parse' ? 'Parsing…' : 'Parse →'}
-            </button>
           </div>
 
           {/* Right: editable, reviewable fields */}
@@ -306,11 +321,20 @@ export default function TestOrderPage() {
           onClick={placeOrder}
           disabled={!canPlace}
           style={{ ...styles.btn, ...styles.btnPrimary, width: '100%', marginTop: 12 }}
-          title={parsed ? '' : 'Parse an address first'}
+          title={parsed ? '' : 'Paste an address first'}
         >
           {busy === 'order' ? 'Placing…' : `Place order (${weightKg} kg)`}
         </button>
 
+      </div>
+
+      {/* Right: status of the last order placed */}
+      <aside style={styles.side}>
+        <h2 style={styles.h2}>Status</h2>
+        {busy === 'order' && <div style={styles.placeholder}>Placing order…</div>}
+        {busy !== 'order' && !error && !result && (
+          <div style={styles.placeholder}>The result shows here after you place an order.</div>
+        )}
         {error && <div style={styles.error}>⚠ {error}</div>}
 
         {result && result.push && (
@@ -357,7 +381,7 @@ export default function TestOrderPage() {
             ))}
           </div>
         )}
-      </div>
+      </aside>
     </main>
   );
 }
@@ -375,15 +399,40 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '32px 16px',
     display: 'flex',
     justifyContent: 'center',
+    alignItems: 'flex-start',
+    flexWrap: 'wrap',
+    gap: 20,
     fontFamily: 'system-ui, -apple-system, Segoe UI, Roboto, sans-serif',
   },
   card: {
-    width: '100%',
+    flex: '1 1 600px',
     maxWidth: 820,
     background: '#fff',
     borderRadius: 16,
     padding: 24,
     boxShadow: '0 10px 40px rgba(0,0,0,0.3)',
+  },
+  // Status panel beside the form; stays in view while scrolling, and wraps
+  // below the form on narrow screens.
+  side: {
+    flex: '0 1 360px',
+    minWidth: 280,
+    boxSizing: 'border-box',
+    background: '#fff',
+    borderRadius: 16,
+    padding: 20,
+    boxShadow: '0 10px 40px rgba(0,0,0,0.3)',
+    position: 'sticky',
+    top: 32,
+    maxHeight: 'calc(100vh - 64px)',
+    overflowY: 'auto',
+  },
+  placeholder: {
+    padding: 12,
+    borderRadius: 10,
+    background: '#f8fafc',
+    color: '#64748b',
+    fontSize: 13,
   },
   h1: { margin: '0 0 4px', fontSize: 22, color: '#0f172a' },
   sub: { margin: '0 0 20px', fontSize: 13, color: '#64748b', lineHeight: 1.5 },
@@ -419,6 +468,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   weightBtnActive: { background: '#2563eb', borderColor: '#2563eb', color: '#fff' },
   boxNote: { marginTop: 8, fontSize: 12, color: '#64748b' },
+  parseNote: { fontSize: 12, fontWeight: 500, color: '#64748b' },
   cols: { display: 'flex', gap: 20, flexWrap: 'wrap', alignItems: 'flex-start' },
   col: { flex: '1 1 300px', minWidth: 260 },
   textarea: {

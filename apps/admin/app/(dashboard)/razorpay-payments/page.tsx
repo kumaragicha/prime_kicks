@@ -1,12 +1,13 @@
 'use client';
 
 import { DataTable, Pagination } from '@/components/table-controls';
-import { useRazorpayPayments } from '@/lib/hooks';
+import { useRazorpayPayments, useReconcileRazorpayPayments } from '@/lib/hooks';
+import { useListUrlState } from '@/lib/list-url-state';
 import { formatCurrency } from '@prime-kicks/utils';
 import { type AdminRazorpayPaymentRow } from '@prime-kicks/types';
 import { Badge } from '@prime-kicks/ui';
 import { createColumnHelper, getCoreRowModel, useReactTable } from '@tanstack/react-table';
-import { useMemo, useState } from 'react';
+import { Suspense, useMemo } from 'react';
 
 const columnHelper = createColumnHelper<AdminRazorpayPaymentRow>();
 const PAGE_SIZE = 20;
@@ -17,6 +18,7 @@ const STATUS_COLORS: Record<string, 'neutral' | 'success' | 'warning' | 'danger'
   CONSUMED: 'success',
   REFUNDED: 'danger',
   FAILED: 'neutral',
+  CANCELLED: 'neutral',
 };
 
 const STATUS_LABELS: Record<string, string> = {
@@ -25,18 +27,39 @@ const STATUS_LABELS: Record<string, string> = {
   CONSUMED: 'Paid',
   REFUNDED: 'Refunded',
   FAILED: 'Failed',
+  CANCELLED: 'Cancelled',
 };
+
+/** How far back the "Check with Razorpay" button looks. */
+const SYNC_DAYS = 7;
 
 /**
  * Read-only ledger of every Razorpay checkout attempt — one row per checkout
  * session, not per Order (web storefront only — reseller/credit orders never
  * go through Razorpay, so they never appear here). An abandoned or failed
- * checkout has no Order ID at all; a REFUNDED row means the payment was
+ * checkout has no Order ID at all; CANCELLED means the customer closed the
+ * payment window (or left and never paid); a REFUNDED row means the payment was
  * captured but the cart could no longer be fulfilled (e.g. an item sold out)
  * and was auto-refunded in full — see the reason shown for those.
  */
-export default function RazorpayPaymentsPage() {
-  const [page, setPage] = useState(1);
+function RazorpayPaymentsList() {
+  // Page lives in the URL so Back / refresh keeps your place.
+  const { page, setPage } = useListUrlState();
+  const reconcile = useReconcileRazorpayPayments();
+
+  function syncWithRazorpay() {
+    if (
+      !confirm(
+        `Check the last ${SYNC_DAYS} days of checkouts with Razorpay?\n\n` +
+          'Any payment Razorpay captured that has no order here will get its order created now ' +
+          '(or be auto-refunded if the item is out of stock). If you already created an order by ' +
+          'hand for one of these payments, cancel that order first to avoid a duplicate.',
+      )
+    ) {
+      return;
+    }
+    reconcile.mutate(SYNC_DAYS);
+  }
   const { data, isLoading, isError, isFetching } = useRazorpayPayments({
     page,
     pageSize: PAGE_SIZE,
@@ -47,6 +70,27 @@ export default function RazorpayPaymentsPage() {
       columnHelper.accessor('orderNumber', {
         header: 'Order ID',
         cell: (c) => c.getValue() ?? <span className="text-neutral-400">—</span>,
+      }),
+      columnHelper.accessor('customerName', {
+        header: 'Customer',
+        cell: (c) => {
+          const row = c.row.original;
+          if (!row.customerName && !row.customerEmail && !row.customerMobile) {
+            return <span className="text-neutral-400">—</span>;
+          }
+          return (
+            <div className="min-w-[180px] text-sm leading-5">
+              {row.customerName && <p className="font-medium">{row.customerName}</p>}
+              {row.customerEmail && (
+                <p className="break-all text-neutral-600">{row.customerEmail}</p>
+              )}
+              {row.customerMobile && <p className="text-neutral-600">{row.customerMobile}</p>}
+              {row.deliveryMobile && (
+                <p className="text-xs text-neutral-500">Delivery: {row.deliveryMobile}</p>
+              )}
+            </div>
+          );
+        },
       }),
       columnHelper.accessor('razorpayOrderId', {
         header: 'Razorpay Order ID',
@@ -102,12 +146,35 @@ export default function RazorpayPaymentsPage() {
 
   return (
     <div>
-      <h1 className="mb-6 text-2xl font-bold">
-        Razorpay Payments
-        {data && (
-          <span className="ml-2 text-base font-medium text-neutral-500">({data.meta.total})</span>
-        )}
-      </h1>
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-bold">
+          Razorpay Payments
+          {data && (
+            <span className="ml-2 text-base font-medium text-neutral-500">({data.meta.total})</span>
+          )}
+        </h1>
+        <button
+          type="button"
+          onClick={syncWithRazorpay}
+          disabled={reconcile.isPending}
+          className="rounded-md bg-neutral-900 px-4 py-2 text-sm font-medium text-white hover:bg-neutral-800 disabled:opacity-50"
+        >
+          {reconcile.isPending ? 'Checking…' : 'Check with Razorpay'}
+        </button>
+      </div>
+
+      {reconcile.isSuccess && (
+        <p className="mb-4 rounded-md bg-neutral-50 px-4 py-3 text-sm text-neutral-700">
+          Checked {reconcile.data.checked} open checkout(s): {reconcile.data.confirmed} order(s)
+          created, {reconcile.data.refunded} refunded, {reconcile.data.cancelled} marked cancelled
+          {reconcile.data.failed > 0 && `, ${reconcile.data.failed} failed (see API logs)`}.
+        </p>
+      )}
+      {reconcile.isError && (
+        <p className="mb-4 text-sm text-red-600">
+          Could not check with Razorpay: {reconcile.error.message}
+        </p>
+      )}
 
       {isLoading && <p className="text-neutral-500">Loading…</p>}
       {isError && (
@@ -133,5 +200,15 @@ export default function RazorpayPaymentsPage() {
         </>
       )}
     </div>
+  );
+}
+
+// `useSearchParams` (page + filters live in the URL) needs a boundary to
+// suspend against while the client shell hydrates.
+export default function RazorpayPaymentsPage() {
+  return (
+    <Suspense fallback={<p className="text-neutral-500">Loading…</p>}>
+      <RazorpayPaymentsList />
+    </Suspense>
   );
 }
