@@ -15,6 +15,7 @@ export function OrderDetails({ order }: { order: Order }) {
   const [copied, setCopied] = useState(false);
   const isCod = order.paymentMethod === 'COD';
   const codDue = isCod && order.paymentStatus !== 'RECEIVED';
+  const codFee = isCod ? order.total - order.subtotal + order.discount - (order.shipping ?? 0) : 0;
   const deliveryBy = formatDeliveryDate(expectedDeliveryDate(5, new Date(order.createdAt)));
   const tracking = order.shipment?.trackingId ?? null;
 
@@ -135,6 +136,14 @@ export function OrderDetails({ order }: { order: Order }) {
           <span>Delivery</span>
           <span className="font-bold text-[#4b7d4b]">FREE</span>
         </div>
+        {/* COD adds the ₹300-per-shoe courier fee on top; derived from the
+            stored amounts so the lines above always add up to the total. */}
+        {isCod && codFee > 0 && (
+          <div className="flex justify-between">
+            <span>COD courier fee</span>
+            <span className="text-ink">+{formatCurrency(codFee)}</span>
+          </div>
+        )}
         <div className="flex justify-between border-t border-line pt-[10px] text-[14px] font-bold text-ink">
           <span>Order total</span>
           <span>{formatCurrency(order.total)}</span>

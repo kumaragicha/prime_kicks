@@ -194,6 +194,18 @@ export default function OrderDetailPage() {
                   <span className="font-medium">−{formatCurrency(order.discount)}</span>
                 </div>
               )}
+              {/* COD orders add the ₹300-per-shoe courier fee on top (see
+                  OrdersService.create). Derived from the stored amounts so the
+                  lines above always add up to Total exactly. */}
+              {order.orderKind === 'COD' &&
+                order.total - order.subtotal - order.shipping + order.discount > 0 && (
+                  <div className="flex justify-between">
+                    <span className="text-neutral-600">COD courier fee</span>
+                    <span className="font-medium">
+                      +{formatCurrency(order.total - order.subtotal - order.shipping + order.discount)}
+                    </span>
+                  </div>
+                )}
               <div className="flex justify-between pt-2 mt-1 border-t border-neutral-200 text-base">
                 <span className="font-semibold">Total</span>
                 <span className="font-bold">{formatCurrency(order.total)}</span>
