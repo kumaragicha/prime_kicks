@@ -101,6 +101,11 @@ export function OrdersTable({
                 <span>{c.getValue()}</span>
                 {c.row.original.isPickup && <Badge tone="blue">Pickup</Badge>}
               </div>
+              {c.row.original.userMobile && (
+                <span className="mt-0.5 text-xs text-neutral-700">
+                  {c.row.original.userMobile}
+                </span>
+              )}
               {label && (
                 <span
                   className={`mt-0.5 text-xs ${role === 'RESELLER' ? 'text-purple-600' : 'text-neutral-500'}`}

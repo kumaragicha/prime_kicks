@@ -126,6 +126,8 @@ export interface AdminOrderRow {
   id: string;
   orderNumber: string;
   userName: string;
+  /** Mobile number of whoever placed the order (reseller / customer account). */
+  userMobile: string | null;
   /** Order owner's account role — shown under the name. 'CREDIT' = a bulk
    *  credit-customer account (not a login user). */
   userRole: UserRole | 'CREDIT';

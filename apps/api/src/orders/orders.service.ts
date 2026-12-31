@@ -893,8 +893,8 @@ export class OrdersService {
       this.prisma.order.findMany({
         where,
         include: {
-          user: { select: { id: true, name: true, role: true } },
-          creditCustomer: { select: { id: true, name: true } },
+          user: { select: { id: true, name: true, role: true, mobileNo: true } },
+          creditCustomer: { select: { id: true, name: true, mobileNo: true } },
           items: { select: { quantity: true } },
         },
         skip: (page - 1) * pageSize,
@@ -922,6 +922,7 @@ export class OrdersService {
         id: order.id,
         orderNumber: order.orderNumber,
         userName: ownerName(order),
+        userMobile: order.user?.mobileNo ?? order.creditCustomer?.mobileNo ?? null,
         // Credit-customer (bulk) orders have no login role; surface them as CREDIT.
         userRole: order.user?.role ?? 'CREDIT',
         isPickup: order.isPickup,

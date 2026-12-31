@@ -66,8 +66,8 @@ export class AnalyticsService {
       this.prisma.order.findMany({
         where: inRange,
         include: {
-          user: { select: { name: true, role: true } },
-          creditCustomer: { select: { name: true } },
+          user: { select: { name: true, role: true, mobileNo: true } },
+          creditCustomer: { select: { name: true, mobileNo: true } },
           items: { select: { quantity: true } },
         },
         orderBy: { createdAt: 'desc' },
@@ -112,6 +112,7 @@ export class AnalyticsService {
           id: o.id,
           orderNumber: o.orderNumber,
           userName: o.user?.name ?? o.creditCustomer?.name ?? 'Unknown',
+          userMobile: o.user?.mobileNo ?? o.creditCustomer?.mobileNo ?? null,
           userRole: o.user?.role ?? 'CREDIT',
           isPickup: o.isPickup,
           // Delivery recipient differs from the account holder on many orders;
